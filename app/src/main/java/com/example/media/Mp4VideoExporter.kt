@@ -6,8 +6,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -31,12 +33,10 @@ import android.text.TextPaint
 import com.example.data.local.SceneEntity
 import com.example.data.local.VideoProjectEntity
 import com.example.domain.model.AspectRatioOption
-import com.example.domain.model.VideoCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -64,8 +64,8 @@ data class Mp4ExportResult(
 
 object Mp4VideoExporter {
 
-    private const val VIDEO_FPS = 12
-    private const val VIDEO_BITRATE = 1_800_000
+    private const val VIDEO_FPS = 15
+    private const val VIDEO_BITRATE = 2_200_000
     private const val AUDIO_SAMPLE_RATE = 44_100
     private const val AUDIO_CHANNEL_COUNT = 1
     private const val AUDIO_BITRATE = 96_000
@@ -80,7 +80,6 @@ object Mp4VideoExporter {
             require(scenes.isNotEmpty()) { "Add at least one scene before exporting MP4." }
 
             val aspect = AspectRatioOption.fromCode(project.aspectRatio)
-            val category = VideoCategory.fromName(project.category)
             val width = aspect.videoWidth
             val height = aspect.videoHeight
 
@@ -93,18 +92,23 @@ object Mp4VideoExporter {
             tempAudioFile.delete()
             finalFile.delete()
 
-            // Measure each scene's effective duration (respecting audio length if longer than scene duration)
             val sceneAudioData = scenes.mapIndexed { idx, scene ->
                 currentCoroutineContext().ensureActive()
                 onProgress(
                     Mp4ExportProgress(
-                        phase = "Preparing audio tracks",
+                        phase = "Loading scene audio tracks",
                         currentScene = idx + 1,
                         totalScenes = scenes.size,
                         progress = 0.08f * ((idx + 1).toFloat() / scenes.size)
                     )
                 )
-                loadNormalizedPcmForScene(scene)
+                scene.audioPath?.let { path ->
+                    AudioPcmUtils.decodeFileToMonoPcm(File(path), AUDIO_SAMPLE_RATE)
+                }
+            }
+
+            val musicPcm = project.backgroundMusicPath?.let { path ->
+                AudioPcmUtils.decodeFileToMonoPcm(File(path), AUDIO_SAMPLE_RATE)
             }
 
             val sceneDurationsSec = scenes.mapIndexed { idx, scene ->
@@ -114,21 +118,18 @@ object Mp4VideoExporter {
             }
             val totalDurationSec = sceneDurationsSec.sum().coerceAtLeast(1)
 
-            // 1. Encode H.264 video frames using MediaCodec + EGL14 Surface
+            // 1. Encode 720p H.264 video with pan/zoom motion & crossfade transitions
             encodeVideoTrack(
-                context = context,
                 project = project,
                 scenes = scenes,
                 sceneDurationsSec = sceneDurationsSec,
-                category = category,
-                aspect = aspect,
                 width = width,
                 height = height,
                 outputFile = tempVideoFile,
                 onProgress = { sceneIdx, frac ->
                     onProgress(
                         Mp4ExportProgress(
-                            phase = "Encoding video scenes (H.264)",
+                            phase = "Rendering 720p H.264 scenes",
                             currentScene = sceneIdx + 1,
                             totalScenes = scenes.size,
                             progress = 0.1f + (0.65f * frac)
@@ -137,8 +138,9 @@ object Mp4VideoExporter {
                 }
             )
 
-            // 2. Encode AAC audio track if any scene has audio
-            val hasAnyAudio = sceneAudioData.any { it != null && it.isNotEmpty() }
+            // 2. Encode mixed narration + optional background music AAC track
+            val hasAnyAudio = sceneAudioData.any { it != null && it.isNotEmpty() } ||
+                (musicPcm != null && musicPcm.isNotEmpty())
             var audioEncoded = false
             var warning: String? = null
 
@@ -146,15 +148,16 @@ object Mp4VideoExporter {
                 val audioAttempt = runCatching {
                     onProgress(
                         Mp4ExportProgress(
-                            phase = "Encoding narration audio (AAC)",
+                            phase = "Mixing voice & music (AAC)",
                             currentScene = scenes.size,
                             totalScenes = scenes.size,
                             progress = 0.78f
                         )
                     )
-                    encodeAudioTrack(
+                    encodeMixedAudioTrack(
                         sceneAudioData = sceneAudioData,
                         sceneDurationsSec = sceneDurationsSec,
+                        backgroundMusicPcm = musicPcm,
                         outputFile = tempAudioFile
                     )
                 }
@@ -165,10 +168,10 @@ object Mp4VideoExporter {
                 }
             }
 
-            // 3. Mux video + audio into final MP4
+            // 3. Mux into final MP4
             onProgress(
                 Mp4ExportProgress(
-                    phase = "Muxing final MP4 container",
+                    phase = "Muxing playable MP4",
                     currentScene = scenes.size,
                     totalScenes = scenes.size,
                     progress = 0.90f
@@ -186,7 +189,7 @@ object Mp4VideoExporter {
 
             onProgress(
                 Mp4ExportProgress(
-                    phase = "Export complete",
+                    phase = "MP4 Ready",
                     currentScene = scenes.size,
                     totalScenes = scenes.size,
                     progress = 1.0f
@@ -247,12 +250,9 @@ object Mp4VideoExporter {
     }
 
     private suspend fun encodeVideoTrack(
-        context: Context,
         project: VideoProjectEntity,
         scenes: List<SceneEntity>,
         sceneDurationsSec: List<Int>,
-        category: VideoCategory,
-        aspect: AspectRatioOption,
         width: Int,
         height: Int,
         outputFile: File,
@@ -274,32 +274,50 @@ object Mp4VideoExporter {
         var trackIndex = -1
         var muxerStarted = false
 
-        val egl = EglQuadRenderer(inputSurface, width, height)
+        val egl = EglTransitionRenderer(inputSurface, width, height)
         val bufferInfo = MediaCodec.BufferInfo()
         val totalFrames = sceneDurationsSec.sum() * VIDEO_FPS
+        val transitionFrames = (VIDEO_FPS * 0.45f).toInt().coerceAtLeast(1)
         var globalFrameIndex = 0L
 
         try {
             scenes.forEachIndexed { sceneIdx, scene ->
                 currentCoroutineContext().ensureActive()
-                val frameBitmap = buildSceneCompositeBitmap(
-                    context = context,
+                val currentBmp = buildSceneBitmap(
                     scene = scene,
-                    totalScenes = scenes.size,
-                    category = category,
-                    aspect = aspect,
-                    characterBible = project.characterBible,
-                    visualStyle = project.visualStyle
+                    width = width,
+                    height = height,
+                    subtitlesEnabled = project.subtitlesEnabled
                 )
-                egl.uploadBitmapTexture(frameBitmap)
-                frameBitmap.recycle()
+                val nextBmp = if (sceneIdx < scenes.lastIndex) {
+                    buildSceneBitmap(
+                        scene = scenes[sceneIdx + 1],
+                        width = width,
+                        height = height,
+                        subtitlesEnabled = project.subtitlesEnabled
+                    )
+                } else null
+
+                egl.uploadTextures(currentBmp, nextBmp)
+                currentBmp.recycle()
+                nextBmp?.recycle()
 
                 val sceneFrames = sceneDurationsSec[sceneIdx] * VIDEO_FPS
+                val panDirection = if (sceneIdx % 2 == 0) 1f else -1f
+
                 for (f in 0 until sceneFrames) {
                     currentCoroutineContext().ensureActive()
-                    val sceneProgress = if (sceneFrames > 1) f.toFloat() / (sceneFrames - 1) else 0f
-                    val zoom = 1.0f + (0.06f * sceneProgress)
-                    egl.drawTexturedFrame(zoom)
+                    val t = if (sceneFrames > 1) f.toFloat() / (sceneFrames - 1) else 0f
+
+                    val zoom = if (project.cinematicMotionEnabled) 1.0f + (0.08f * t) else 1.0f
+                    val panX = if (project.cinematicMotionEnabled) panDirection * 0.03f * (t - 0.5f) else 0f
+
+                    val blendNext = if (nextBmp != null && project.cinematicMotionEnabled && f >= sceneFrames - transitionFrames) {
+                        val rem = (f - (sceneFrames - transitionFrames)).toFloat() / transitionFrames.toFloat()
+                        rem.coerceIn(0f, 1f)
+                    } else 0f
+
+                    egl.drawFrame(zoom = zoom, panX = panX, blendToNext = blendNext)
 
                     val ptsNs = (globalFrameIndex * 1_000_000_000L) / VIDEO_FPS
                     egl.setPresentationTime(ptsNs)
@@ -323,9 +341,7 @@ object Mp4VideoExporter {
             egl.release()
             runCatching { encoder.stop() }
             runCatching { encoder.release() }
-            if (muxerStarted) {
-                runCatching { muxer.stop() }
-            }
+            if (muxerStarted) runCatching { muxer.stop() }
             runCatching { muxer.release() }
         }
     }
@@ -345,9 +361,7 @@ object Mp4VideoExporter {
         while (true) {
             val outIndex = encoder.dequeueOutputBuffer(bufferInfo, timeoutUs)
             when {
-                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (!endOfStream) break
-                }
+                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     if (muxerStarted) error("Encoder output format changed twice.")
                     trackIndex = muxer.addTrack(encoder.outputFormat)
@@ -366,270 +380,111 @@ object Mp4VideoExporter {
                         muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
                     }
                     encoder.releaseOutputBuffer(outIndex, false)
-                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        break
-                    }
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
             }
         }
         return trackIndex to muxerStarted
     }
 
-    private fun buildSceneCompositeBitmap(
-        context: Context,
+    private fun buildSceneBitmap(
         scene: SceneEntity,
-        totalScenes: Int,
-        category: VideoCategory,
-        aspect: AspectRatioOption,
-        characterBible: String,
-        visualStyle: String
+        width: Int,
+        height: Int,
+        subtitlesEnabled: Boolean
     ): Bitmap {
-        val targetW = aspect.videoWidth
-        val targetH = aspect.videoHeight
-
-        val baseBitmap = scene.imagePath?.let { path ->
+        val base = scene.imagePath?.let { path ->
             val file = File(path)
             if (file.exists()) {
                 BitmapFactory.decodeFile(path)?.let { decoded ->
-                    val cropped = StoryboardCardRenderer.centerCropToSize(decoded, targetW, targetH)
+                    val cropped = StoryboardCardRenderer.centerCropToSize(decoded, width, height)
                     if (cropped != decoded) decoded.recycle()
                     cropped
                 }
             } else null
-        } ?: run {
-            val tmpFile = File(context.cacheDir, "render_card_${scene.id}.png")
-            StoryboardCardRenderer.renderSceneCard(
-                outputFile = tmpFile,
-                sceneNumber = scene.sceneIndex + 1,
-                title = scene.title,
-                narrationExcerpt = scene.narrationText,
-                characterNotes = characterBible.ifBlank { scene.characterNotes },
-                visualStyle = visualStyle.ifBlank { category.defaultVisualTone },
-                category = category,
-                aspectRatio = aspect,
-                isSampleWatermark = scene.isSampleNotice
-            )
-            BitmapFactory.decodeFile(tmpFile.absolutePath)
-                ?: Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-        }
+        } ?: createDarkAtmosphereFallbackBitmap(scene, width, height)
 
-        // Composite subtle bottom subtitle bar if narration is present
-        val output = baseBitmap.copy(Bitmap.Config.ARGB_8888, true)
-        baseBitmap.recycle()
+        val output = base.copy(Bitmap.Config.ARGB_8888, true)
+        base.recycle()
 
-        val canvas = Canvas(output)
-        val caption = scene.narrationText.trim().take(140)
-        if (caption.isNotEmpty() && scene.imagePath != null) {
-            val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#CC090B1A")
+        if (subtitlesEnabled) {
+            val subtitleText = listOf(scene.narrationText, scene.dialogueText)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .trim()
+                .take(150)
+
+            if (subtitleText.isNotEmpty()) {
+                val canvas = Canvas(output)
+                val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#CC070917")
+                }
+                val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = (width * 0.033f).coerceIn(22f, 32f)
+                }
+                val layoutWidth = (width - 88).coerceAtLeast(200)
+                val layout = StaticLayout.Builder
+                    .obtain(subtitleText, 0, subtitleText.length, textPaint, layoutWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setMaxLines(3)
+                    .build()
+
+                val barTop = height - layout.height - 64f
+                val rect = RectF(24f, barTop, width - 24f, height - 20f)
+                canvas.drawRoundRect(rect, 22f, 22f, barPaint)
+                canvas.save()
+                canvas.translate(44f, barTop + 18f)
+                layout.draw(canvas)
+                canvas.restore()
             }
-            val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = (targetW * 0.032f).coerceIn(20f, 30f)
-            }
-            val layoutWidth = (targetW - 80).coerceAtLeast(200)
-            val textLayout = StaticLayout.Builder
-                .obtain(caption, 0, caption.length, captionPaint, layoutWidth)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setMaxLines(3)
-                .build()
-
-            val barTop = targetH - textLayout.height - 64f
-            val rect = RectF(24f, barTop, targetW - 24f, targetH - 20f)
-            canvas.drawRoundRect(rect, 22f, 22f, barPaint)
-
-            canvas.save()
-            canvas.translate(40f, barTop + 18f)
-            textLayout.draw(canvas)
-            canvas.restore()
         }
-
-        // Small scene indicator badge at top-right
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#B31A1E3F")
-        }
-        val pillText = "Scene ${scene.sceneIndex + 1}/$totalScenes"
-        val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#E0E7FF")
-            textSize = 22f
-        }
-        val pillWidth = pillTextPaint.measureText(pillText) + 32f
-        val pillRect = RectF(targetW - pillWidth - 24f, 24f, targetW - 24f, 64f)
-        canvas.drawRoundRect(pillRect, 18f, 18f, pillPaint)
-        canvas.drawText(pillText, pillRect.left + 16f, pillRect.centerY() + 8f, pillTextPaint)
-
         return output
     }
 
-    private fun loadNormalizedPcmForScene(scene: SceneEntity): ShortArray? {
-        val path = scene.audioPath ?: return null
-        val file = File(path)
-        if (!file.exists() || file.length() < 44L) return null
-
-        return if (path.endsWith(".wav", ignoreCase = true)) {
-            readWavAsMono44100(file)
-        } else {
-            decodeAudioFileAsMono44100(file)
+    private fun createDarkAtmosphereFallbackBitmap(
+        scene: SceneEntity,
+        width: Int,
+        height: Int
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, width.toFloat(), height.toFloat(),
+                intArrayOf(
+                    Color.parseColor("#0A0D22"),
+                    Color.parseColor("#1D134B"),
+                    Color.parseColor("#0D214F")
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
         }
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (width * 0.045f).coerceIn(26f, 44f)
+            isFakeBoldText = true
+        }
+        val title = scene.title.ifBlank { "Scene ${scene.sceneIndex + 1}" }
+        val layout = StaticLayout.Builder
+            .obtain(title, 0, title.length, titlePaint, (width - 120).coerceAtLeast(200))
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setMaxLines(3)
+            .build()
+        canvas.save()
+        canvas.translate(60f, (height - layout.height) * 0.42f)
+        layout.draw(canvas)
+        canvas.restore()
+        return bitmap
     }
 
-    private fun readWavAsMono44100(file: File): ShortArray? {
-        val bytes = file.readBytes()
-        if (bytes.size < 44) return null
-        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        if (String(bytes, 0, 4) != "RIFF" || String(bytes, 8, 4) != "WAVE") {
-            return decodeAudioFileAsMono44100(file)
-        }
-
-        var channels = 1
-        var sampleRate = AUDIO_SAMPLE_RATE
-        var bitsPerSample = 16
-        var dataOffset = -1
-        var dataSize = 0
-        var pos = 12
-
-        while (pos + 8 <= bytes.size) {
-            val chunkId = String(bytes, pos, 4)
-            val chunkSize = buf.getInt(pos + 4)
-            if (chunkId == "fmt " && pos + 24 <= bytes.size) {
-                channels = buf.getShort(pos + 10).toInt().coerceAtLeast(1)
-                sampleRate = buf.getInt(pos + 12).coerceAtLeast(8000)
-                bitsPerSample = buf.getShort(pos + 22).toInt().coerceAtLeast(8)
-            } else if (chunkId == "data") {
-                dataOffset = pos + 8
-                dataSize = min(chunkSize, bytes.size - dataOffset)
-                break
-            }
-            pos += 8 + chunkSize + (chunkSize and 1)
-        }
-
-        if (dataOffset < 0 || dataSize <= 0 || bitsPerSample != 16) return null
-        val totalFrames = dataSize / (2 * channels)
-        val mono = ShortArray(totalFrames)
-        for (i in 0 until totalFrames) {
-            var sum = 0
-            for (c in 0 until channels) {
-                val sampleIdx = dataOffset + ((i * channels + c) * 2)
-                sum += buf.getShort(sampleIdx).toInt()
-            }
-            mono[i] = (sum / channels).toShort()
-        }
-        return resampleLinear(mono, sampleRate, AUDIO_SAMPLE_RATE)
-    }
-
-    private fun decodeAudioFileAsMono44100(file: File): ShortArray? {
-        val extractor = MediaExtractor()
-        return try {
-            extractor.setDataSource(file.absolutePath)
-            var audioTrack = -1
-            var format: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val f = extractor.getTrackFormat(i)
-                val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("audio/")) {
-                    audioTrack = i
-                    format = f
-                    break
-                }
-            }
-            if (audioTrack < 0 || format == null) return null
-
-            extractor.selectTrack(audioTrack)
-            val mime = format.getString(MediaFormat.KEY_MIME)!!
-            val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(format, null, null, 0)
-            codec.start()
-
-            val pcmOut = ByteArrayOutputStream()
-            val info = MediaCodec.BufferInfo()
-            var inputDone = false
-            var outputDone = false
-            var decodedSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var decodedChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-
-            while (!outputDone) {
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(5_000L)
-                    if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)!!
-                        val sampleSize = extractor.readSampleData(inBuf, 0)
-                        if (sampleSize < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
-                    }
-                }
-
-                val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
-                when {
-                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val outFmt = codec.outputFormat
-                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            decodedSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        }
-                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                            decodedChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        }
-                    }
-                    outIdx >= 0 -> {
-                        val outBuf = codec.getOutputBuffer(outIdx)
-                        if (outBuf != null && info.size > 0) {
-                            val chunk = ByteArray(info.size)
-                            outBuf.position(info.offset)
-                            outBuf.get(chunk)
-                            pcmOut.write(chunk)
-                        }
-                        codec.releaseOutputBuffer(outIdx, false)
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            outputDone = true
-                        }
-                    }
-                }
-            }
-            codec.stop()
-            codec.release()
-
-            val rawBytes = pcmOut.toByteArray()
-            val shortBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-            val frameCount = shortBuf.remaining() / decodedChannels.coerceAtLeast(1)
-            val mono = ShortArray(frameCount)
-            for (i in 0 until frameCount) {
-                var sum = 0
-                for (c in 0 until decodedChannels) {
-                    sum += shortBuf.get().toInt()
-                }
-                mono[i] = (sum / decodedChannels).toShort()
-            }
-            resampleLinear(mono, decodedSampleRate, AUDIO_SAMPLE_RATE)
-        } catch (_: Exception) {
-            null
-        } finally {
-            runCatching { extractor.release() }
-        }
-    }
-
-    private fun resampleLinear(input: ShortArray, fromRate: Int, toRate: Int): ShortArray {
-        if (fromRate == toRate || input.isEmpty()) return input
-        val ratio = fromRate.toDouble() / toRate.toDouble()
-        val outLen = (input.size / ratio).toInt().coerceAtLeast(1)
-        val out = ShortArray(outLen)
-        for (i in 0 until outLen) {
-            val srcPos = i * ratio
-            val idx0 = srcPos.toInt().coerceIn(0, input.lastIndex)
-            val idx1 = (idx0 + 1).coerceIn(0, input.lastIndex)
-            val frac = srcPos - idx0
-            val sample = input[idx0] * (1.0 - frac) + input[idx1] * frac
-            out[i] = sample.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-        }
-        return out
-    }
-
-    private fun encodeAudioTrack(
+    private fun encodeMixedAudioTrack(
         sceneAudioData: List<ShortArray?>,
         sceneDurationsSec: List<Int>,
+        backgroundMusicPcm: ShortArray?,
         outputFile: File
     ) {
         val format = MediaFormat.createAudioFormat(
@@ -655,18 +510,28 @@ object Mp4VideoExporter {
         try {
             val chunkSamples = 1024
             val chunkBytes = ByteArray(chunkSamples * 2)
+            val hasMusic = backgroundMusicPcm != null && backgroundMusicPcm.isNotEmpty()
 
             sceneDurationsSec.forEachIndexed { idx, durationSec ->
                 val targetSamples = durationSec * AUDIO_SAMPLE_RATE
-                val source = sceneAudioData[idx]
+                val voicePcm = sceneAudioData[idx]
                 var offset = 0
                 while (offset < targetSamples) {
                     val count = min(chunkSamples, targetSamples - offset)
                     val bb = ByteBuffer.wrap(chunkBytes, 0, count * 2).order(ByteOrder.LITTLE_ENDIAN)
                     for (i in 0 until count) {
                         val sIdx = offset + i
-                        val sample: Short = if (source != null && sIdx < source.size) source[sIdx] else 0
-                        bb.putShort(sample)
+                        val voiceSample = if (voicePcm != null && sIdx < voicePcm.size) voicePcm[sIdx].toFloat() else 0f
+                        val musicSample = if (hasMusic) {
+                            val globalIdx = ((totalSamplesQueued + i) % backgroundMusicPcm!!.size).toInt()
+                            backgroundMusicPcm[globalIdx].toFloat() * 0.16f
+                        } else 0f
+
+                        val mixed = (voiceSample * 0.96f + musicSample)
+                            .toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                            .toShort()
+                        bb.putShort(mixed)
                     }
 
                     val inIdx = encoder.dequeueInputBuffer(10_000L)
@@ -685,7 +550,6 @@ object Mp4VideoExporter {
                 }
             }
 
-            // Queue EOS
             while (true) {
                 val inIdx = encoder.dequeueInputBuffer(10_000L)
                 if (inIdx >= 0) {
@@ -725,7 +589,6 @@ object Mp4VideoExporter {
             val buf = ByteBuffer.allocate(512 * 1024)
             val info = MediaCodec.BufferInfo()
 
-            // Copy video samples
             while (true) {
                 val size = videoExtractor.readSampleData(buf, 0)
                 if (size < 0) break
@@ -739,7 +602,6 @@ object Mp4VideoExporter {
                 videoExtractor.advance()
             }
 
-            // Copy audio samples
             while (true) {
                 val size = audioExtractor.readSampleData(buf, 0)
                 if (size < 0) break
@@ -758,7 +620,7 @@ object Mp4VideoExporter {
         }
     }
 
-    private class EglQuadRenderer(
+    private class EglTransitionRenderer(
         surface: android.view.Surface,
         private val width: Int,
         private val height: Int
@@ -767,11 +629,15 @@ object Mp4VideoExporter {
         private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
         private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
         private var programId = 0
-        private var textureId = 0
+        private var texCurrentId = 0
+        private var texNextId = 0
         private var posHandle = 0
         private var texCoordHandle = 0
         private var zoomHandle = 0
-        private var textureUniformHandle = 0
+        private var panXHandle = 0
+        private var blendHandle = 0
+        private var texCurrentUniform = 0
+        private var texNextUniform = 0
 
         private val vertexData: FloatBuffer = ByteBuffer
             .allocateDirect(4 * 4 * 4)
@@ -797,7 +663,7 @@ object Mp4VideoExporter {
                 EGL14.EGL_BLUE_SIZE, 8,
                 EGL14.EGL_ALPHA_SIZE, 8,
                 EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                0x3142, 1, // EGL_RECORDABLE_ANDROID
+                0x3142, 1,
                 EGL14.EGL_NONE
             )
             val configs = arrayOfNulls<EGLConfig>(1)
@@ -806,26 +672,33 @@ object Mp4VideoExporter {
 
             val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
             eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, contextAttribs, 0)
-            val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
-            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], surface, surfaceAttribs, 0)
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
             EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
 
             val vsCode = """
                 attribute vec2 aPosition;
                 attribute vec2 aTexCoord;
                 uniform float uZoom;
+                uniform float uPanX;
                 varying vec2 vTexCoord;
+                varying vec2 vNextCoord;
                 void main() {
                     gl_Position = vec4(aPosition, 0.0, 1.0);
-                    vTexCoord = (aTexCoord - 0.5) / uZoom + 0.5;
+                    vTexCoord = clamp((aTexCoord - 0.5) / uZoom + vec2(0.5 + uPanX, 0.5), 0.0, 1.0);
+                    vNextCoord = aTexCoord;
                 }
             """.trimIndent()
             val fsCode = """
                 precision mediump float;
                 varying vec2 vTexCoord;
-                uniform sampler2D uTexture;
+                varying vec2 vNextCoord;
+                uniform sampler2D uTexCurrent;
+                uniform sampler2D uTexNext;
+                uniform float uBlend;
                 void main() {
-                    gl_FragColor = texture2D(uTexture, vTexCoord);
+                    vec4 c1 = texture2D(uTexCurrent, vTexCoord);
+                    vec4 c2 = texture2D(uTexNext, vNextCoord);
+                    gl_FragColor = mix(c1, c2, uBlend);
                 }
             """.trimIndent()
 
@@ -839,33 +712,48 @@ object Mp4VideoExporter {
             posHandle = GLES20.glGetAttribLocation(programId, "aPosition")
             texCoordHandle = GLES20.glGetAttribLocation(programId, "aTexCoord")
             zoomHandle = GLES20.glGetUniformLocation(programId, "uZoom")
-            textureUniformHandle = GLES20.glGetUniformLocation(programId, "uTexture")
+            panXHandle = GLES20.glGetUniformLocation(programId, "uPanX")
+            blendHandle = GLES20.glGetUniformLocation(programId, "uBlend")
+            texCurrentUniform = GLES20.glGetUniformLocation(programId, "uTexCurrent")
+            texNextUniform = GLES20.glGetUniformLocation(programId, "uTexNext")
 
-            val texIds = IntArray(1)
-            GLES20.glGenTextures(1, texIds, 0)
-            textureId = texIds[0]
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            val texIds = IntArray(2)
+            GLES20.glGenTextures(2, texIds, 0)
+            texCurrentId = texIds[0]
+            texNextId = texIds[1]
+            listOf(texCurrentId, texNextId).forEach { id ->
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            }
         }
 
-        fun uploadBitmapTexture(bitmap: Bitmap) {
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+        fun uploadTextures(current: Bitmap, next: Bitmap?) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texCurrentId)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, current, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texNextId)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, next ?: current, 0)
         }
 
-        fun drawTexturedFrame(zoom: Float) {
+        fun drawFrame(zoom: Float, panX: Float, blendToNext: Float) {
             GLES20.glViewport(0, 0, width, height)
             GLES20.glClearColor(0.035f, 0.043f, 0.102f, 1.0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
             GLES20.glUseProgram(programId)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-            GLES20.glUniform1i(textureUniformHandle, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texCurrentId)
+            GLES20.glUniform1i(texCurrentUniform, 0)
+
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texNextId)
+            GLES20.glUniform1i(texNextUniform, 1)
+
             GLES20.glUniform1f(zoomHandle, zoom)
+            GLES20.glUniform1f(panXHandle, panX)
+            GLES20.glUniform1f(blendHandle, blendToNext)
 
             vertexData.position(0)
             GLES20.glEnableVertexAttribArray(posHandle)
@@ -887,7 +775,7 @@ object Mp4VideoExporter {
         }
 
         fun release() {
-            if (textureId != 0) GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+            GLES20.glDeleteTextures(2, intArrayOf(texCurrentId, texNextId), 0)
             if (programId != 0) GLES20.glDeleteProgram(programId)
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)

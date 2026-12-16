@@ -1,58 +1,67 @@
 package com.example.data.ai
 
 import com.example.domain.model.AspectRatioOption
-import com.example.domain.model.VideoCategory
+import com.example.domain.model.NarrationEmotion
 import com.example.domain.model.VideoDurationOption
 import com.example.domain.model.VideoLanguage
+import java.io.File
 
-data class ScriptGenerationRequest(
+data class StoryGenerationRequest(
     val topic: String,
-    val detailedPrompt: String,
-    val category: VideoCategory,
     val duration: VideoDurationOption,
-    val language: VideoLanguage,
+    val language: VideoLanguage
+)
+
+data class GeneratedStoryResult(
+    val title: String,
     val characterBible: String,
     val visualStyle: String,
-    val sceneCount: Int = duration.defaultSceneCount
+    val scenes: List<GeneratedSceneItem>
 )
 
-data class GeneratedSceneDraft(
+data class GeneratedSceneItem(
     val sceneIndex: Int,
     val title: String,
+    val sceneDescription: String,
     val narrationText: String,
+    val dialogueText: String,
     val visualPrompt: String,
-    val characterNotes: String,
-    val durationSeconds: Int,
-    val isSampleOutput: Boolean
+    val characterName: String,
+    val emotion: NarrationEmotion,
+    val durationSeconds: Int
 )
 
-data class VisualGenerationRequest(
+data class TtsSynthesisRequest(
+    val text: String,
+    val voiceName: String,
+    val language: VideoLanguage,
+    val emotion: NarrationEmotion,
+    val speakingSpeed: Float,
+    val outputFile: File
+)
+
+data class SceneImageRequest(
     val projectId: String,
     val sceneId: String,
     val sceneIndex: Int,
-    val sceneTitle: String,
-    val narrationText: String,
     val visualPrompt: String,
     val characterBible: String,
     val visualStyle: String,
-    val category: VideoCategory,
     val aspectRatio: AspectRatioOption
 )
 
-data class GeneratedVisualResult(
-    val imagePath: String,
-    val isSampleOutput: Boolean
-)
-
 interface AiVideoRepository {
-    val isLiveAiConnected: Boolean
-    val statusNotice: String
+    suspend fun generateStoryAndScenes(
+        request: StoryGenerationRequest,
+        onStreamProgress: (String) -> Unit = {}
+    ): Result<GeneratedStoryResult>
 
-    suspend fun generateSceneScripts(
-        request: ScriptGenerationRequest
-    ): Result<List<GeneratedSceneDraft>>
+    suspend fun synthesizeGeminiSpeech(
+        request: TtsSynthesisRequest,
+        onChunkProgress: (currentChunk: Int, totalChunks: Int) -> Unit = { _, _ -> }
+    ): Result<File>
 
-    suspend fun generateSceneVisual(
-        request: VisualGenerationRequest
-    ): Result<GeneratedVisualResult>
+    suspend fun generateSceneImage(
+        request: SceneImageRequest
+    ): Result<File>
 }

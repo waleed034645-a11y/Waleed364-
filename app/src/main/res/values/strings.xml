@@ -1,12 +1,5 @@
 <resources>
     <string name="app_name">Waleed AI Video Maker</string>
-    <string name="studio_tagline">Long-Form Scene Studio • Up to 30 Min</string>
-    <string name="nav_home">Studio</string>
-    <string name="nav_create">Create</string>
-    <string name="nav_projects">Projects</string>
-    <string name="nav_quotas">Quotas &amp; Guide</string>
     <string name="cta_generate_video">Generate Video</string>
-    <string name="firebase_ai_notice_title">AI Features Require Firebase</string>
-    <string name="firebase_ai_notice_body">Firebase AI Logic is not enabled. AI script and visual generators return clearly labeled sample previews. Use Manual Workflow, device Text-to-Speech, and custom images, or enable Firebase to connect Gemini.</string>
-    <string name="free_tier_notice">Free &amp; open-source friendly: On-device MP4 export &amp; system TTS are free with zero automatic billing. Cloud AI services have daily free-tier rate limits and are never unlimited.</string>
+    <string name="free_tier_policy">Uses Gemini free-tier models where eligible. Never enables paid billing automatically or calls paid Veo video models.</string>
 </resources>

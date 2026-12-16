@@ -18,11 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -56,48 +52,6 @@ import com.example.ui.theme.StudioRose
 import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.StudioTextMuted
 import com.example.ui.theme.StudioTextPrimary
-import com.example.ui.theme.StudioTextSecondary
-
-@Composable
-fun FirebaseNoticeBanner(
-    modifier: Modifier = Modifier,
-    title: String = stringResource(R.string.firebase_ai_notice_title),
-    body: String = stringResource(R.string.firebase_ai_notice_body)
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = StudioAmber.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.45f))
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Info,
-                contentDescription = "Notice",
-                tint = StudioAmber,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = StudioAmber
-                )
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StudioTextSecondary
-                )
-            }
-        }
-    }
-}
 
 @Composable
 fun StudioGradientButton(
@@ -164,7 +118,7 @@ fun ProjectStatusBadge(status: ProjectStatus, modifier: Modifier = Modifier) {
         ProjectStatus.GENERATING -> StudioCyan.copy(alpha = 0.16f) to StudioCyan
         ProjectStatus.PAUSED -> StudioAmber.copy(alpha = 0.16f) to StudioAmber
         ProjectStatus.ERROR -> StudioRose.copy(alpha = 0.16f) to StudioRose
-        ProjectStatus.DRAFT -> StudioPurpleContainer to StudioPurple.copy(alpha = 0.95f)
+        ProjectStatus.DRAFT -> StudioPurpleContainer to StudioPurple
     }
 
     Surface(
@@ -186,11 +140,11 @@ fun ProjectStatusBadge(status: ProjectStatus, modifier: Modifier = Modifier) {
 fun StatusChipPill(
     label: String,
     isPositive: Boolean,
-    isWarning: Boolean = false
+    isError: Boolean = false
 ) {
     val fg = when {
+        isError -> StudioRose
         isPositive -> StudioEmerald
-        isWarning -> StudioAmber
         else -> StudioTextMuted
     }
     Surface(
@@ -252,28 +206,6 @@ fun StudioSplashOverlay(visible: Boolean) {
                     style = MaterialTheme.typography.headlineMedium,
                     color = StudioTextPrimary
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(StudioPurple)
-                    )
-                    Text(
-                        text = stringResource(R.string.studio_tagline),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = StudioTextSecondary
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = StudioCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
             }
         }
     }
