@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import com.example.domain.model.AspectRatioOption
 import com.example.domain.model.GeminiTtsVoiceCatalog
@@ -30,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -150,22 +152,23 @@ class FirebaseAiVideoRepository(
         request: StoryGenerationRequest,
         onStreamProgress: (String) -> Unit
     ): Result<GeneratedStoryResult> = try {
-        val totalSeconds = request.duration.minutes * 60
-        val targetScenes = request.duration.defaultSceneCount
-        val avgSec = (totalSeconds / targetScenes).coerceAtLeast(10)
+        val totalSeconds = if (request.isInstantTenSecond) 10 else request.duration.minutes * 60
+        val targetScenes = if (request.isInstantTenSecond) 2 else request.duration.defaultSceneCount
+        val avgSec = if (request.isInstantTenSecond) 5 else (totalSeconds / targetScenes).coerceAtLeast(10)
 
         val prompt = """
             Create a complete, engaging video story and scene-by-scene production script for:
             Topic / Prompt: ${request.topic}
-            Target Total Duration: ${request.duration.minutes} minutes ($totalSeconds seconds)
+            Genre / Category: ${request.category.displayName} (${request.category.promptHint})
+            Target Total Duration: ${if (request.isInstantTenSecond) "10 seconds (2 quick 5-second cinematic clips)" else "${request.duration.minutes} minutes ($totalSeconds seconds)"}
             Recommended Scene Count: $targetScenes scenes (average ~$avgSec seconds each; distribute durations so total approximates $totalSeconds seconds)
             Output Language for narration and dialogue: ${request.language.displayName} (${request.language.nativeLabel})
 
             Strict requirements:
             1. Define a clear `characterBible` describing every recurring character's exact clothing, age, hair/beard/hijab, colors, and props.
-            2. Define a cohesive `visualStyle` (lighting, art medium, color palette, lens mood).
+            2. Define a cohesive `visualStyle` matching the ${request.category.displayName} category (lighting, art medium, color palette, lens mood).
             3. Every scene's `visualPrompt` MUST be written in English and repeat the exact character appearance from `characterBible` plus `visualStyle` so visual consistency holds across all scenes.
-            4. Write natural, expressive `narration` and `dialogue` in ${request.language.displayName}. If Roman Urdu, use authentic conversational Roman Urdu script. If Urdu, use proper Urdu script. If Hindi, use Devanagari Hindi script.
+            4. Write natural, expressive `narration` and `dialogue` in ${request.language.displayName}. If Roman Urdu, use authentic conversational Roman Urdu script. If Urdu, use proper Urdu script. If Hindi, use Devanagari Hindi script. Keep lines punchy enough to fit each scene's duration.
             5. Keep each scene's `characterName` consistent across scenes so voices stay matched to characters.
         """.trimIndent()
 
@@ -270,8 +273,24 @@ class FirebaseAiVideoRepository(
                 "${request.emotion.directionHint} at a $paceInstruction. " +
                 "Speak only the provided text cleanly:\n\n$chunkText"
 
-            val response = withTimeout(TTS_CHUNK_TIMEOUT_MS) {
-                ttsModel.generateContent(prompt)
+            val response = try {
+                withTimeout(TTS_CHUNK_TIMEOUT_MS) {
+                    ttsModel.generateContent(prompt)
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                delay(1_200L)
+                withTimeout(TTS_CHUNK_TIMEOUT_MS) {
+                    ttsModel.generateContent(prompt)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientFailure(e)) throw e
+                delay(1_500L)
+                withTimeout(TTS_CHUNK_TIMEOUT_MS) {
+                    ttsModel.generateContent(prompt)
+                }
             }
 
             val audioPart = response.candidates.firstOrNull()
@@ -347,9 +366,11 @@ class FirebaseAiVideoRepository(
             imageModel.generateContent(fullPrompt)
         }
 
-        val bitmap = response.candidates.firstOrNull()
-            ?.content?.parts?.filterIsInstance<ImagePart>()
-            ?.firstOrNull()?.image
+        val parts = response.candidates.firstOrNull()?.content?.parts.orEmpty()
+        val bitmap = parts.filterIsInstance<ImagePart>().firstOrNull()?.image
+            ?: parts.filterIsInstance<InlineDataPart>()
+                .firstOrNull { it.mimeType.startsWith("image/", ignoreCase = true) }
+                ?.let { BitmapFactory.decodeByteArray(it.inlineData, 0, it.inlineData.size) }
             ?: error("Image model did not return an image. Check Firebase Blaze plan or quota.")
 
         val dir = File(context.filesDir, "scenes/${request.projectId}").apply { mkdirs() }

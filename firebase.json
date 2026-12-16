@@ -1,6 +1,17 @@
 {
-  "functions": {
-    "source": "functions",
-    "runtime": "nodejs22"
+  "firestore": [
+    {
+      "database": "ai-studio-android-waleedai-59dbd211-5561-4f82-ae5f-edaebff343db",
+      "rules": "firestore.rules"
+    }
+  ],
+  "emulators": {
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8085
+    },
+    "ui": {
+      "enabled": false
+    }
   }
 }

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +79,8 @@ import com.example.data.local.VideoProjectEntity
 import com.example.data.local.VideoProjectWithScenes
 import com.example.domain.model.AspectRatioOption
 import com.example.domain.model.AssetStatus
+import com.example.domain.model.VideoClipStatus
+import com.example.media.Mp4VideoExporter
 import com.example.ui.ExportJobState
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBackground
@@ -102,9 +106,12 @@ fun VideoExportScreen(
     statusMessage: String?,
     errorMessage: String?,
     onBack: () -> Unit,
+    onToggleMotionFallbackConsent: (Boolean) -> Unit,
     onUpdateRenderOptions: (VideoProjectEntity, Boolean, Boolean) -> Unit,
     onImportBgm: (Uri) -> Unit,
     onClearBgm: () -> Unit,
+    onImportAmbience: (Uri) -> Unit,
+    onClearAmbience: () -> Unit,
     onExportMp4: () -> Unit,
     onCancelExport: () -> Unit,
     onSaveToPhone: () -> Unit
@@ -117,16 +124,19 @@ fun VideoExportScreen(
     val aspect = AspectRatioOption.fromCode(project.aspectRatio)
     val exportedFile = project.exportedVideoPath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
 
-    val readyImages = scenes.count { AssetStatus.fromName(it.imageStatus).isReady() }
+    val readyAiClips = scenes.count { VideoClipStatus.fromName(it.videoClipStatus).isReady() }
     val readyAudio = scenes.count { AssetStatus.fromName(it.audioStatus).isReady() }
+    val eligibilityError = remember(project, scenes) {
+        Mp4VideoExporter.validateExportEligibility(project, scenes)
+    }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onImportBgm(uri)
-        }
-    }
+    ) { uri -> if (uri != null) onImportBgm(uri) }
+
+    val ambiencePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) onImportAmbience(uri) }
 
     Scaffold(
         containerColor = StudioBackground,
@@ -149,13 +159,13 @@ fun VideoExportScreen(
                 title = {
                     Column {
                         Text(
-                            text = "720p MP4 Video Studio",
+                            text = "Preview & Export 720p MP4",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = StudioTextPrimary
                         )
                         Text(
-                            text = "${aspect.code} (${aspect.videoWidth}x${aspect.videoHeight}) • Visuals $readyImages/${scenes.size} • Audio $readyAudio/${scenes.size}",
+                            text = "${aspect.code} (${aspect.videoWidth}x${aspect.videoHeight}) • AI Clips $readyAiClips/${scenes.size} • Audio $readyAudio/${scenes.size}",
                             style = MaterialTheme.typography.labelSmall,
                             color = StudioCyan
                         )
@@ -211,19 +221,41 @@ fun VideoExportScreen(
                     }
                 }
 
-                if (!exportJob.warningMessage.isNullOrBlank()) {
+                if (eligibilityError != null || !exportJob.warningMessage.isNullOrBlank()) {
                     item {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = StudioAmber.copy(alpha = 0.14f),
                             border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.45f))
                         ) {
-                            Text(
-                                text = exportJob.warningMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StudioTextPrimary,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = eligibilityError ?: exportJob.warningMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StudioTextPrimary
+                                )
+                                if (eligibilityError != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Allow Image-Motion Fallback",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = StudioAmber
+                                        )
+                                        Switch(
+                                            checked = project.useMotionFallbackConsent,
+                                            onCheckedChange = onToggleMotionFallbackConsent,
+                                            modifier = Modifier.testTag("export_consent_switch")
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -258,7 +290,7 @@ fun VideoExportScreen(
                                         color = StudioTextPrimary
                                     )
                                     Text(
-                                        text = "Ken Burns motion + scene crossfades",
+                                        text = "Motion & crossfades for image scenes",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = StudioTextMuted
                                     )
@@ -335,6 +367,43 @@ fun VideoExportScreen(
                                 }
                             }
 
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { ambiencePickerLauncher.launch(arrayOf("audio/*")) },
+                                    border = BorderStroke(1.dp, StudioPurple.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("pick_ambience_button")
+                                ) {
+                                    Icon(Icons.Rounded.SurroundSound, contentDescription = null, tint = StudioPurple, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (project.ambiencePath != null) "Change Ambience" else "Add Ambience Track",
+                                        color = StudioTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (project.ambiencePath != null) {
+                                    IconButton(
+                                        onClick = onClearAmbience,
+                                        modifier = Modifier.testTag("clear_ambience_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Clear,
+                                            contentDescription = "Remove Ambience Track",
+                                            tint = StudioRose
+                                        )
+                                    }
+                                }
+                            }
+
                             if (exportJob.isExporting && exportJob.projectId == project.id) {
                                 val progress = exportJob.progress
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -368,7 +437,7 @@ fun VideoExportScreen(
                                 StudioGradientButton(
                                     text = if (exportedFile != null) "Re-render 720p MP4" else "Render 720p MP4",
                                     icon = Icons.Rounded.MovieCreation,
-                                    enabled = scenes.isNotEmpty(),
+                                    enabled = eligibilityError == null,
                                     onClick = onExportMp4,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -388,25 +457,27 @@ fun VideoExportScreen(
                 // Real MP4 Video Preview & Save-to-Phone Card
                 if (exportedFile != null) {
                     item {
-                        Mp4PreviewPlayerCard(
-                            videoFile = exportedFile,
-                            aspect = aspect,
-                            savedGalleryUri = project.exportedGalleryUri,
-                            onSaveToPhone = onSaveToPhone,
-                            onShare = {
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    exportedFile
-                                )
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "video/mp4"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        key(exportedFile.absolutePath, exportedFile.lastModified()) {
+                            Mp4PreviewPlayerCard(
+                                videoFile = exportedFile,
+                                aspect = aspect,
+                                savedGalleryUri = project.exportedGalleryUri,
+                                onSaveToPhone = onSaveToPhone,
+                                onShare = {
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        exportedFile
+                                    )
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "video/mp4"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share 720p MP4 Video"))
                                 }
-                                context.startActivity(Intent.createChooser(shareIntent, "Share 720p MP4 Video"))
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -574,7 +645,7 @@ private fun Mp4PreviewPlayerCard(
                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (savedGalleryUri != null) "Saved in Movies" else "Save to Phone",
+                        text = if (savedGalleryUri != null) "Saved in Movies" else "Save MP4",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

@@ -35,5 +35,14 @@ data class SceneEntity(
     val audioStatus: String,
     val imagePath: String? = null,
     val audioPath: String? = null,
+    val dialogueAudioPath: String? = null,
+    val dialogueAudioStatus: String = "PENDING",
+    val sfxAudioPath: String? = null,
+    val videoClipPath: String? = null,
+    val videoClipStatus: String = "NOT_STARTED",
+    val videoOperationId: String? = null,
+    val videoJobId: String? = null,
+    val videoGenerationMode: String = "TEXT_TO_VIDEO",
+    val videoErrorMessage: String? = null,
     val errorMessage: String? = null
 )

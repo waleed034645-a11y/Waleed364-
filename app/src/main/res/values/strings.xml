@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">Waleed AI Video Maker</string>
     <string name="cta_generate_video">Generate Video</string>
-    <string name="free_tier_policy">Uses Gemini free-tier models where eligible. Never enables paid billing automatically or calls paid Veo video models.</string>
+    <string name="cta_generate_10s_video">Generate 10-Second Video</string>
+    <string name="free_tier_policy">Uses free-tier Gemini models where eligible. Never enables paid billing automatically or calls paid Veo models without free eligibility.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="daily_credits_policy">100% Free — 100 free daily credits per Google account (no money or card required). 30-min video = 25 Free Credits, resets daily.</string>
 </resources>

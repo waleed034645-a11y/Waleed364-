@@ -2,14 +2,17 @@ package com.example.data.ai
 
 import com.example.domain.model.AspectRatioOption
 import com.example.domain.model.NarrationEmotion
+import com.example.domain.model.VideoCategory
 import com.example.domain.model.VideoDurationOption
 import com.example.domain.model.VideoLanguage
 import java.io.File
 
 data class StoryGenerationRequest(
     val topic: String,
-    val duration: VideoDurationOption,
-    val language: VideoLanguage
+    val category: VideoCategory = VideoCategory.STORY,
+    val duration: VideoDurationOption = VideoDurationOption.MIN_1,
+    val language: VideoLanguage = VideoLanguage.ENGLISH,
+    val isInstantTenSecond: Boolean = false
 )
 
 data class GeneratedStoryResult(

@@ -3,6 +3,13 @@ package com.example
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
@@ -11,18 +18,29 @@ import com.example.data.local.SceneEntity
 import com.example.data.local.VideoProjectEntity
 import com.example.domain.model.AspectRatioOption
 import com.example.domain.model.AssetStatus
+import com.example.domain.model.AudioMixSettings
+import com.example.domain.model.DiscoveredVideoModelsInfo
 import com.example.domain.model.GeminiTtsVoiceCatalog
+import com.example.domain.model.GenerationMode
 import com.example.domain.model.NarrationEmotion
 import com.example.domain.model.ProjectStatus
+import com.example.domain.model.VideoCategory
+import com.example.domain.model.VideoClipStatus
 import com.example.domain.model.VideoDurationOption
 import com.example.domain.model.VideoLanguage
 import com.example.domain.model.VoiceGenderStyle
 import com.example.media.AudioPcmUtils
+import com.example.media.Mp4VideoExporter
 import com.example.media.StoryboardCardRenderer
+import com.example.ui.HomePromptState
+import com.example.ui.screens.HomeScreen
+import com.example.ui.theme.WaleedStudioTheme
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -33,6 +51,77 @@ import java.io.File
 @Config(sdk = [36])
 class ExampleRobolectricTest {
 
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `home screen renders prompt, categories, 10s button, and video unavailability status`() {
+        val unavailableInfo = DiscoveredVideoModelsInfo(
+            freeEligible = false,
+            billingRequired = true,
+            statusMessage = "Free video generation is currently unavailable on standard free tier."
+        )
+        composeRule.setContent {
+            WaleedStudioTheme {
+                HomeScreen(
+                    form = HomePromptState(),
+                    projects = emptyList(),
+                    videoModelsInfo = unavailableInfo,
+                    isGeneratingStory = false,
+                    isRunningInstant10s = false,
+                    storyStreamStatus = "",
+                    errorMessage = null,
+                    onUpdateForm = {},
+                    onRefreshModels = {},
+                    onGenerateVideo = {},
+                    onGenerate10SecondVideo = {},
+                    onResumeProject = {},
+                    onOpenExportScreen = {},
+                    onDeleteProject = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Waleed AI Video Maker").assertIsDisplayed()
+        composeRule.onNodeWithTag("video_model_status_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("Free video generation is currently unavailable on standard free tier.").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_prompt_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("category_chip_islamic").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("category_chip_gaming").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("duration_chip_30").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("language_chip_roman_urdu").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("aspect_ratio_9_16").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("generate_10s_video_button").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithTag("generate_video_button").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+    }
+
+    @Test
+    fun `home screen enables both generate buttons when prompt is non-empty`() {
+        composeRule.setContent {
+            WaleedStudioTheme {
+                HomeScreen(
+                    form = HomePromptState(prompt = "A moonlit caravan story"),
+                    projects = emptyList(),
+                    videoModelsInfo = DiscoveredVideoModelsInfo(freeEligible = true, recommendedModel = "veo-free"),
+                    isGeneratingStory = false,
+                    isRunningInstant10s = false,
+                    storyStreamStatus = "",
+                    errorMessage = null,
+                    onUpdateForm = {},
+                    onRefreshModels = {},
+                    onGenerateVideo = {},
+                    onGenerate10SecondVideo = {},
+                    onResumeProject = {},
+                    onOpenExportScreen = {},
+                    onDeleteProject = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("generate_10s_video_button").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithTag("generate_video_button").performScrollTo().assertIsDisplayed().assertIsEnabled()
+    }
+
     @Test
     fun `app name matches Waleed AI Video Maker`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -40,7 +129,16 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `gemini built-in voice catalog includes 30 voices with female and male styles`() {
+    fun `all 7 video categories, audio mix defaults, and 30 voices are configured`() {
+        assertEquals(
+            listOf("Cartoon", "Islamic", "Horror", "Funny", "Story", "Educational", "Gaming"),
+            VideoCategory.entries.map { it.displayName }
+        )
+        val mix = AudioMixSettings()
+        assertEquals(1.0f, mix.dialogueVolume)
+        assertEquals(false, mix.dialogueMuted)
+        assertEquals(0.25f, mix.musicVolume)
+
         val voices = GeminiTtsVoiceCatalog.builtInVoices
         assertEquals(30, voices.size)
         assertTrue(voices.any { it.genderStyle == VoiceGenderStyle.FEMALE && it.name == "Kore" })
@@ -56,6 +154,51 @@ class ExampleRobolectricTest {
         assertEquals(720, AspectRatioOption.LANDSCAPE_16_9.videoHeight)
         assertEquals(listOf(1, 5, 10, 15, 20, 30), VideoDurationOption.entries.map { it.minutes })
         assertEquals(listOf("Urdu", "Roman Urdu", "Hindi", "English"), VideoLanguage.entries.map { it.displayName })
+    }
+
+    @Test
+    fun `export eligibility enforces real clips or explicit motion fallback consent`() {
+        val baseProject = VideoProjectEntity(
+            id = "p-consent",
+            title = "Consent Test",
+            topic = "Desert",
+            durationMinutes = 1,
+            language = VideoLanguage.ENGLISH.name,
+            aspectRatio = AspectRatioOption.PORTRAIT_9_16.code,
+            narratorVoice = "Kore",
+            emotion = NarrationEmotion.STORYTELLING.name,
+            characterBible = "Traveler",
+            visualStyle = "Cinematic",
+            useMotionFallbackConsent = false,
+            status = ProjectStatus.DRAFT.name
+        )
+        val sceneNoClip = SceneEntity(
+            id = "s-nc",
+            projectId = "p-consent",
+            sceneIndex = 0,
+            title = "Opening",
+            sceneDescription = "Dunes",
+            narrationText = "Night falls.",
+            dialogueText = "",
+            visualPrompt = "Golden dunes",
+            characterName = "Narrator",
+            characterVoice = "Kore",
+            emotion = NarrationEmotion.STORYTELLING.name,
+            durationSeconds = 5,
+            scriptStatus = AssetStatus.AI_READY.name,
+            imageStatus = AssetStatus.AI_READY.name,
+            audioStatus = AssetStatus.AI_READY.name
+        )
+
+        val blocked = Mp4VideoExporter.validateExportEligibility(baseProject, listOf(sceneNoClip))
+        assertNotNull(blocked)
+        assertTrue(blocked!!.contains("consent", ignoreCase = true))
+
+        val consented = Mp4VideoExporter.validateExportEligibility(
+            baseProject.copy(useMotionFallbackConsent = true),
+            listOf(sceneNoClip)
+        )
+        assertNull(consented)
     }
 
     @Test
@@ -106,7 +249,65 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `room database persists and resumes unfinished project scenes`() = runTest {
+    fun `daily credit limit and free credit schedule match 100 daily and 25 for 30 min`() {
+        assertEquals(100, com.example.domain.model.CreditPricing.DAILY_CREDIT_LIMIT)
+        assertEquals(1, com.example.domain.model.CreditPricing.TEN_SEC_CREDIT_COST)
+        assertEquals(1, com.example.domain.model.CreditPricing.costForDuration(VideoDurationOption.MIN_1))
+        assertEquals(4, com.example.domain.model.CreditPricing.costForDuration(VideoDurationOption.MIN_5))
+        assertEquals(8, com.example.domain.model.CreditPricing.costForDuration(VideoDurationOption.MIN_10))
+        assertEquals(13, com.example.domain.model.CreditPricing.costForDuration(VideoDurationOption.MIN_15))
+        assertEquals(17, com.example.domain.model.CreditPricing.costForDuration(VideoDurationOption.MIN_20))
+        assertEquals(25, com.example.domain.model.CreditPricing.costForDuration(VideoDurationOption.MIN_30))
+        assertEquals("25 Free Credits", com.example.domain.model.CreditPricing.formatFreeCreditLabel(25))
+    }
+
+    @Test
+    fun `auth screen renders Google sign-in button and 100 free daily credit overview`() {
+        composeRule.setContent {
+            WaleedStudioTheme {
+                com.example.ui.screens.AuthScreen(
+                    isSigningIn = false,
+                    errorMessage = null,
+                    onGoogleSignInClick = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("auth_signin_button").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithText("100 Free Daily Credits Included").assertIsDisplayed()
+        composeRule.onNodeWithText("30-Min Video = 25 Free Credits").assertIsDisplayed()
+    }
+
+    @Test
+    fun `home screen renders Flow studio chips, wallet pill, settings button, and account button`() {
+        composeRule.setContent {
+            WaleedStudioTheme {
+                HomeScreen(
+                    form = HomePromptState(prompt = "Desert story"),
+                    projects = emptyList(),
+                    videoModelsInfo = DiscoveredVideoModelsInfo(freeEligible = false, statusMessage = "Checking..."),
+                    isGeneratingStory = false,
+                    isRunningInstant10s = false,
+                    storyStreamStatus = "",
+                    errorMessage = null,
+                    onUpdateForm = {},
+                    onRefreshModels = {},
+                    onGenerateVideo = {},
+                    onGenerate10SecondVideo = {},
+                    onResumeProject = {},
+                    onOpenExportScreen = {},
+                    onDeleteProject = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("credits_wallet_chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("flow_settings_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("account_profile_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `room database v4 persists category, ownerUid, 10s mode, clip operation ids, and mixer settings`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
@@ -115,9 +316,12 @@ class ExampleRobolectricTest {
             val repository = ProjectRepository(db.videoProjectDao())
             val project = VideoProjectEntity(
                 id = "proj-1",
-                title = "Resumable Story",
+                ownerUid = "uid-alice",
+                title = "Resumable 10s Film",
                 topic = "Space Journey",
-                durationMinutes = 10,
+                category = VideoCategory.ISLAMIC.name,
+                isInstantTenSecond = true,
+                durationMinutes = 1,
                 language = VideoLanguage.ROMAN_URDU.name,
                 aspectRatio = AspectRatioOption.LANDSCAPE_16_9.code,
                 narratorVoice = "Kore",
@@ -125,6 +329,10 @@ class ExampleRobolectricTest {
                 emotion = NarrationEmotion.STORYTELLING.name,
                 characterBible = "Astronaut Zara wearing navy suit",
                 visualStyle = "Midnight blue nebula",
+                dialogueVolume = 1.1f,
+                musicVolume = 0.2f,
+                ambienceSfxMuted = true,
+                useMotionFallbackConsent = true,
                 status = ProjectStatus.PAUSED.name,
                 lastCompletedSceneIndex = 0
             )
@@ -140,38 +348,26 @@ class ExampleRobolectricTest {
                 characterName = "Zara",
                 characterVoice = "Aoede",
                 emotion = NarrationEmotion.DRAMATIC.name,
-                durationSeconds = 30,
+                durationSeconds = 5,
                 scriptStatus = AssetStatus.AI_READY.name,
                 imageStatus = AssetStatus.AI_READY.name,
-                audioStatus = AssetStatus.AI_READY.name
-            )
-            val scene2 = SceneEntity(
-                id = "s-2",
-                projectId = "proj-1",
-                sceneIndex = 1,
-                title = "Orbit",
-                sceneDescription = "Rocket enters orbit",
-                narrationText = "Hum khala mein daakhil ho chuke hain.",
-                dialogueText = "",
-                visualPrompt = "Earth horizon glow",
-                characterName = "Narrator",
-                characterVoice = "Charon",
-                emotion = NarrationEmotion.CALM.name,
-                durationSeconds = 30,
-                scriptStatus = AssetStatus.AI_READY.name,
-                imageStatus = AssetStatus.PENDING.name,
-                audioStatus = AssetStatus.PENDING.name
+                audioStatus = AssetStatus.AI_READY.name,
+                dialogueAudioStatus = AssetStatus.AI_READY.name,
+                videoClipStatus = VideoClipStatus.POLLING.name,
+                videoOperationId = "operations/veo-123",
+                videoGenerationMode = GenerationMode.IMAGE_TO_VIDEO.name
             )
 
-            repository.createProjectWithScenes(project, listOf(scene2, scene1))
+            repository.createProjectWithScenes(project, listOf(scene1))
             val loaded = repository.getProject("proj-1")
             assertNotNull(loaded)
-            assertEquals(2, loaded!!.orderedScenes.size)
-            assertEquals(0, loaded.orderedScenes[0].sceneIndex)
-            assertEquals("Aoede", loaded.orderedScenes[0].characterVoice)
-            assertEquals(1, loaded.orderedScenes[1].sceneIndex)
-            assertEquals("Charon", loaded.orderedScenes[1].characterVoice)
-            assertEquals(ProjectStatus.PAUSED.name, loaded.project.status)
+            assertEquals("uid-alice", loaded!!.project.ownerUid)
+            assertEquals(VideoCategory.ISLAMIC.name, loaded.project.category)
+            assertTrue(loaded.project.isInstantTenSecond)
+            assertTrue(loaded.project.ambienceSfxMuted)
+            assertEquals(1, loaded.orderedScenes.size)
+            assertEquals("operations/veo-123", loaded.orderedScenes[0].videoOperationId)
+            assertEquals(GenerationMode.IMAGE_TO_VIDEO.name, loaded.orderedScenes[0].videoGenerationMode)
         } finally {
             db.close()
         }

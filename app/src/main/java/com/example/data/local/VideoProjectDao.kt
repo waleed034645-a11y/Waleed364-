@@ -15,6 +15,10 @@ interface VideoProjectDao {
     fun observeAllProjectsWithScenes(): Flow<List<VideoProjectWithScenes>>
 
     @Transaction
+    @Query("SELECT * FROM video_projects WHERE ownerUid = :ownerUid ORDER BY updatedAt DESC")
+    fun observeProjectsWithScenesForOwner(ownerUid: String): Flow<List<VideoProjectWithScenes>>
+
+    @Transaction
     @Query("SELECT * FROM video_projects WHERE id = :projectId")
     fun observeProjectWithScenes(projectId: String): Flow<VideoProjectWithScenes?>
 

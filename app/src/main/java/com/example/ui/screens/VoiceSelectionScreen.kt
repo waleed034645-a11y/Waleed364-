@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -25,18 +29,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -55,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.VideoProjectEntity
 import com.example.data.local.VideoProjectWithScenes
+import com.example.domain.model.AudioMixSettings
 import com.example.domain.model.GeminiTtsVoiceCatalog
 import com.example.domain.model.GeminiVoiceOption
 import com.example.domain.model.NarrationEmotion
@@ -74,6 +84,7 @@ import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.StudioTextMuted
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class VoiceFilter(val label: String) {
@@ -91,6 +102,11 @@ fun VoiceSelectionScreen(
     onBack: () -> Unit,
     onPreviewVoice: (String) -> Unit,
     onUpdateVoiceSettings: (VideoProjectEntity, VideoLanguage, String, Float, NarrationEmotion) -> Unit,
+    onUpdateAudioMix: (AudioMixSettings) -> Unit,
+    onImportBgm: (Uri) -> Unit,
+    onClearBgm: () -> Unit,
+    onImportAmbience: (Uri) -> Unit,
+    onClearAmbience: () -> Unit,
     onAssignVoiceToCharacter: (String, String) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -98,22 +114,38 @@ fun VoiceSelectionScreen(
     val project = projectWithScenes.project
     val currentLanguage = VideoLanguage.fromName(project.language)
     val currentEmotion = NarrationEmotion.fromName(project.emotion)
+    val mix = AudioMixSettings(
+        dialogueVolume = project.dialogueVolume,
+        dialogueMuted = project.dialogueMuted,
+        narrationVolume = project.narrationVolume,
+        narrationMuted = project.narrationMuted,
+        musicVolume = project.musicVolume,
+        musicMuted = project.musicMuted,
+        ambienceSfxVolume = project.ambienceSfxVolume,
+        ambienceSfxMuted = project.ambienceSfxMuted
+    )
 
-    val characterVoiceMap = remember(projectWithScenes.orderedScenes) {
+    val bgmLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) onImportBgm(uri) }
+
+    val ambienceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) onImportAmbience(uri) }
+
+    val characterVoiceMap = remember(projectWithScenes.orderedScenes, project.narratorVoice) {
         val map = linkedMapOf<String, String>()
+        map["Narrator"] = project.narratorVoice
         projectWithScenes.orderedScenes.forEach { scene ->
             val name = scene.characterName.ifBlank { "Narrator" }
             if (!map.containsKey(name)) {
                 map[name] = scene.characterVoice.ifBlank { project.narratorVoice }
             }
         }
-        if (map.isEmpty()) {
-            map["Narrator"] = project.narratorVoice
-        }
         map
     }
 
-    var selectedCharacter by remember(characterVoiceMap) {
+    var selectedCharacter by remember(characterVoiceMap.keys.toList()) {
         mutableStateOf(characterVoiceMap.keys.first())
     }
     var filter by remember { mutableStateOf(VoiceFilter.ALL) }
@@ -149,13 +181,13 @@ fun VoiceSelectionScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Gemini AI Voice Studio",
+                            text = "Voices & Multi-Track Mixer",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = StudioTextPrimary
                         )
                         Text(
-                            text = "Real Gemini TTS • All 30 Built-in Voices",
+                            text = "Character Voices • Narration • Ambience • SFX",
                             style = MaterialTheme.typography.labelSmall,
                             color = StudioCyan
                         )
@@ -190,6 +222,111 @@ fun VoiceSelectionScreen(
                                 color = StudioTextPrimary,
                                 modifier = Modifier.padding(12.dp)
                             )
+                        }
+                    }
+                }
+
+                // Multi-Track Audio Mixer (Dialogue, Narration, Music, Ambience/SFX)
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = StudioSurface,
+                        border = BorderStroke(1.dp, StudioOutline)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "Multi-Track Audio Mixer",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = StudioTextPrimary
+                            )
+
+                            AudioTrackSliderRow(
+                                label = "Character Dialogue",
+                                volume = mix.dialogueVolume,
+                                muted = mix.dialogueMuted,
+                                onVolumeChange = { onUpdateAudioMix(mix.copy(dialogueVolume = it)) },
+                                onMuteChange = { onUpdateAudioMix(mix.copy(dialogueMuted = it)) },
+                                tagPrefix = "mix_dialogue"
+                            )
+
+                            AudioTrackSliderRow(
+                                label = "Narrator Voiceover",
+                                volume = mix.narrationVolume,
+                                muted = mix.narrationMuted,
+                                onVolumeChange = { onUpdateAudioMix(mix.copy(narrationVolume = it)) },
+                                onMuteChange = { onUpdateAudioMix(mix.copy(narrationMuted = it)) },
+                                tagPrefix = "mix_narration"
+                            )
+
+                            AudioTrackSliderRow(
+                                label = "Background Music",
+                                volume = mix.musicVolume,
+                                muted = mix.musicMuted,
+                                onVolumeChange = { onUpdateAudioMix(mix.copy(musicVolume = it)) },
+                                onMuteChange = { onUpdateAudioMix(mix.copy(musicMuted = it)) },
+                                tagPrefix = "mix_music"
+                            )
+
+                            AudioTrackSliderRow(
+                                label = "Ambience & Sound Effects",
+                                volume = mix.ambienceSfxVolume,
+                                muted = mix.ambienceSfxMuted,
+                                onVolumeChange = { onUpdateAudioMix(mix.copy(ambienceSfxVolume = it)) },
+                                onMuteChange = { onUpdateAudioMix(mix.copy(ambienceSfxMuted = it)) },
+                                tagPrefix = "mix_ambience"
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { bgmLauncher.launch(arrayOf("audio/*")) },
+                                    border = BorderStroke(1.dp, StudioBlue.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("mixer_pick_bgm")
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (project.backgroundMusicPath != null) "Change Music" else "Attach Music", maxLines = 1, color = StudioTextPrimary)
+                                }
+                                if (project.backgroundMusicPath != null) {
+                                    IconButton(onClick = onClearBgm, modifier = Modifier.testTag("mixer_clear_bgm")) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Remove Music", tint = StudioRose)
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { ambienceLauncher.launch(arrayOf("audio/*")) },
+                                    border = BorderStroke(1.dp, StudioPurple.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("mixer_pick_ambience")
+                                ) {
+                                    Icon(Icons.Rounded.SurroundSound, contentDescription = null, tint = StudioPurple, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (project.ambiencePath != null) "Change Ambience" else "Attach Ambience", maxLines = 1, color = StudioTextPrimary)
+                                }
+                                if (project.ambiencePath != null) {
+                                    IconButton(onClick = onClearAmbience, modifier = Modifier.testTag("mixer_clear_ambience")) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Remove Ambience", tint = StudioRose)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -247,7 +384,7 @@ fun VoiceSelectionScreen(
                             Column {
                                 val roundedSpeed = ((project.speakingSpeed * 100f).roundToInt() / 100f)
                                 Text(
-                                    text = "Speaking Speed: ${String.format("%.2fx", roundedSpeed)}",
+                                    text = "Speaking Speed: ${String.format(Locale.US, "%.2fx", roundedSpeed)}",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = StudioTextSecondary
                                 )
@@ -333,7 +470,7 @@ fun VoiceSelectionScreen(
                                 color = StudioTextPrimary
                             )
                             Text(
-                                text = "Tap a character below, then tap any built-in voice card to bind it.",
+                                text = "Tap a character (or Narrator) below, then select any Gemini voice card.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StudioTextMuted
                             )
@@ -368,7 +505,7 @@ fun VoiceSelectionScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Text(
-                                                text = "$character → $assignedVoice",
+                                                text = "$character -> $assignedVoice",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = StudioTextPrimary
                                             )
@@ -431,6 +568,57 @@ fun VoiceSelectionScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AudioTrackSliderRow(
+    label: String,
+    volume: Float,
+    muted: Boolean,
+    onVolumeChange: (Float) -> Unit,
+    onMuteChange: (Boolean) -> Unit,
+    tagPrefix: String
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (muted) "$label (Muted)" else "$label (${(volume * 100).roundToInt()}%)",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (muted) StudioTextMuted else StudioTextPrimary
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (muted) "Muted" else "On",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (muted) StudioRose else StudioEmerald
+                )
+                Switch(
+                    checked = !muted,
+                    onCheckedChange = { active -> onMuteChange(!active) },
+                    modifier = Modifier.testTag("${tagPrefix}_mute_switch")
+                )
+            }
+        }
+        Slider(
+            value = volume.coerceIn(0f, 1.5f),
+            onValueChange = onVolumeChange,
+            enabled = !muted,
+            valueRange = 0f..1.5f,
+            colors = SliderDefaults.colors(
+                thumbColor = StudioCyan,
+                activeTrackColor = StudioPurple,
+                inactiveTrackColor = StudioOutline
+            ),
+            modifier = Modifier.testTag("${tagPrefix}_volume_slider")
+        )
     }
 }
 

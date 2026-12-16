@@ -169,13 +169,24 @@ object AudioPcmUtils {
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            var decodedSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var decodedChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var idleCycles = 0
+            var decodedSampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else {
+                44_100
+            }
+            var decodedChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else {
+                1
+            }
 
-            while (!outputDone) {
+            while (!outputDone && idleCycles < 400) {
+                var progressed = false
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(5_000L)
                     if (inIdx >= 0) {
+                        progressed = true
                         val inBuf = codec.getInputBuffer(inIdx)!!
                         val sampleSize = extractor.readSampleData(inBuf, 0)
                         if (sampleSize < 0) {
@@ -191,6 +202,7 @@ object AudioPcmUtils {
                 val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        progressed = true
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             decodedSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -200,6 +212,7 @@ object AudioPcmUtils {
                         }
                     }
                     outIdx >= 0 -> {
+                        progressed = true
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0) {
                             val chunk = ByteArray(info.size)
@@ -213,22 +226,24 @@ object AudioPcmUtils {
                         }
                     }
                 }
+                idleCycles = if (progressed) 0 else idleCycles + 1
             }
             codec.stop()
             codec.release()
 
             val rawBytes = pcmOut.toByteArray()
             val shortBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-            val frameCount = shortBuf.remaining() / decodedChannels.coerceAtLeast(1)
+            val channels = decodedChannels.coerceAtLeast(1)
+            val frameCount = shortBuf.remaining() / channels
             val mono = ShortArray(frameCount)
             for (i in 0 until frameCount) {
                 var sum = 0
-                for (c in 0 until decodedChannels) {
+                for (c in 0 until channels) {
                     sum += shortBuf.get().toInt()
                 }
-                mono[i] = (sum / decodedChannels).toShort()
+                mono[i] = (sum / channels).toShort()
             }
-            resampleLinear(mono, decodedSampleRate, targetRate)
+            resampleLinear(mono, decodedSampleRate.coerceAtLeast(8_000), targetRate)
         } catch (_: Exception) {
             null
         } finally {

@@ -1,0 +1,113 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserWallet(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'email',
+          'displayName',
+          'photoUrl',
+          'dailyLimit',
+          'remainingCredits',
+          'lastResetDate',
+          'totalCreditsSpent',
+          'totalVideosCreated',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'email',
+          'displayName',
+          'photoUrl',
+          'dailyLimit',
+          'remainingCredits',
+          'lastResetDate',
+          'totalCreditsSpent',
+          'totalVideosCreated',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.photoUrl is string && data.photoUrl.size() <= 500
+        && data.dailyLimit is int && data.dailyLimit == 100
+        && data.remainingCredits is int && data.remainingCredits >= 0 && data.remainingCredits <= 100
+        && data.lastResetDate is string && data.lastResetDate.size() == 10
+        && data.totalCreditsSpent is int && data.totalCreditsSpent >= 0
+        && data.totalVideosCreated is int && data.totalVideosCreated >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCreditTx(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'title',
+          'creditDelta',
+          'usdEquivalent',
+          'txType',
+          'durationLabel',
+          'balanceAfter',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'title',
+          'creditDelta',
+          'usdEquivalent',
+          'txType',
+          'durationLabel',
+          'balanceAfter',
+          'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 140
+        && data.creditDelta is int && data.creditDelta >= -25 && data.creditDelta <= 100
+        && data.usdEquivalent is number && data.usdEquivalent >= 0 && data.usdEquivalent <= 100
+        && data.txType in ['DAILY_GRANT', 'VIDEO_SPEND', 'REFUND']
+        && data.durationLabel is string && data.durationLabel.size() <= 40
+        && data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 100
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get, list: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidUserWallet(request.resource.data, userId)
+        && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt <= request.time;
+      allow update: if isOwner(userId)
+        && isValidUserWallet(request.resource.data, userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt <= request.time;
+      allow delete: if false;
+
+      match /credit_transactions/{txId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidCreditTx(request.resource.data, userId)
+          && request.resource.data.createdAt <= request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

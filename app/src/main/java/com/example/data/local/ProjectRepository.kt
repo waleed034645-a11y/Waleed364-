@@ -6,6 +6,9 @@ class ProjectRepository(private val dao: VideoProjectDao) {
     fun observeAllProjects(): Flow<List<VideoProjectWithScenes>> =
         dao.observeAllProjectsWithScenes()
 
+    fun observeProjectsForOwner(ownerUid: String): Flow<List<VideoProjectWithScenes>> =
+        dao.observeProjectsWithScenesForOwner(ownerUid)
+
     fun observeProject(projectId: String): Flow<VideoProjectWithScenes?> =
         dao.observeProjectWithScenes(projectId)
 

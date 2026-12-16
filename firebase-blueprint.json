@@ -1,0 +1,70 @@
+{
+  "entities": {
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "Authenticated user profile and daily 100-credit studio wallet (25 USD-equivalent credits per 30-min video)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the wallet owner" },
+        "email": { "type": "string", "description": "User Google account email" },
+        "displayName": { "type": "string", "description": "User Google account display name" },
+        "photoUrl": { "type": "string", "description": "User Google profile avatar URL" },
+        "dailyLimit": { "type": "integer", "description": "Fixed daily credit allowance (100 credits/day)" },
+        "remainingCredits": { "type": "integer", "description": "Remaining credits for the current date (0..100)" },
+        "lastResetDate": { "type": "string", "description": "UTC/Local YYYY-MM-DD date of last daily 100-credit reset" },
+        "totalCreditsSpent": { "type": "integer", "description": "Cumulative credits used across projects" },
+        "totalVideosCreated": { "type": "integer", "description": "Cumulative video projects initiated" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "photoUrl",
+        "dailyLimit",
+        "remainingCredits",
+        "lastResetDate",
+        "totalCreditsSpent",
+        "totalVideosCreated",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CreditTransaction": {
+      "title": "CreditTransaction",
+      "description": "Immutable ledger entry for daily 100-credit grants, video generation debits, and failure refunds",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "title": { "type": "string", "description": "Short activity description" },
+        "creditDelta": { "type": "integer", "description": "Signed credit delta (-25 to +100)" },
+        "usdEquivalent": { "type": "number", "description": "USD-equivalent studio credit value (e.g., 25.0 for 30 min)" },
+        "txType": { "type": "string", "enum": ["DAILY_GRANT", "VIDEO_SPEND", "REFUND"] },
+        "durationLabel": { "type": "string", "description": "Duration label (e.g., 30 min, 10 sec, Daily)" },
+        "balanceAfter": { "type": "integer", "description": "Wallet balance immediately after transaction (0..100)" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "title",
+        "creditDelta",
+        "usdEquivalent",
+        "txType",
+        "durationLabel",
+        "balanceAfter",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "Per-user Google profile and 100 daily credit wallet document"
+    },
+    "/users/{userId}/credit_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/CreditTransaction" },
+      "description": "Immutable per-user credit transaction ledger"
+    }
+  }
+}

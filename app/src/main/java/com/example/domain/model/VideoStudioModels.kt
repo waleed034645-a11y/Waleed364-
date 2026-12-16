@@ -144,3 +144,69 @@ enum class AssetStatus(val label: String) {
             entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: PENDING
     }
 }
+
+enum class VideoCategory(
+    val displayName: String,
+    val promptHint: String
+) {
+    CARTOON("Cartoon", "stylized 3D/2D animated cartoon cinema with expressive characters"),
+    ISLAMIC("Islamic", "respectful historical/moral storytelling with serene architecture and warm golden light"),
+    HORROR("Horror", "atmospheric suspense, shadowy moonlight, eerie fog, dramatic tension"),
+    FUNNY("Funny", "playful comedy timing, bright colorful expressions, lighthearted visual humor"),
+    STORY("Story", "cinematic narrative film with rich emotional arc and dramatic framing"),
+    EDUCATIONAL("Educational", "clear visual explanation, engaging documentary pacing and illustrative scenes"),
+    GAMING("Gaming", "dynamic action framing, neon cyber energy, high-contrast epic atmosphere");
+
+    companion object {
+        fun fromName(name: String): VideoCategory =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: STORY
+    }
+}
+
+enum class GenerationMode(val label: String) {
+    TEXT_TO_VIDEO("Text-to-Video"),
+    IMAGE_TO_VIDEO("Image-to-Video");
+
+    companion object {
+        fun fromName(name: String): GenerationMode =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: TEXT_TO_VIDEO
+    }
+}
+
+enum class VideoClipStatus(val label: String) {
+    NOT_STARTED("Not Started"),
+    QUEUED("Queued"),
+    POLLING("Generating"),
+    DOWNLOADING("Downloading"),
+    CLIP_READY("AI Clip Ready"),
+    UNAVAILABLE("Unavailable"),
+    FAILED("Failed");
+
+    fun isReady(): Boolean = this == CLIP_READY
+
+    companion object {
+        fun fromName(name: String): VideoClipStatus =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: NOT_STARTED
+    }
+}
+
+data class AudioMixSettings(
+    val dialogueVolume: Float = 1.0f,
+    val dialogueMuted: Boolean = false,
+    val narrationVolume: Float = 1.0f,
+    val narrationMuted: Boolean = false,
+    val musicVolume: Float = 0.25f,
+    val musicMuted: Boolean = false,
+    val ambienceSfxVolume: Float = 0.45f,
+    val ambienceSfxMuted: Boolean = false
+)
+
+data class DiscoveredVideoModelsInfo(
+    val freeEligible: Boolean = false,
+    val billingRequired: Boolean = false,
+    val recommendedModel: String? = null,
+    val discoveredModelNames: List<String> = emptyList(),
+    val statusMessage: String = "Checking free video model availability...",
+    val isChecking: Boolean = false
+)
+
